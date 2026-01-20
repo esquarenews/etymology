@@ -1,0 +1,29 @@
+@import url("https://fonts.googleapis.com/css2?family=Chivo+Mono:wght@200;400&family=Shippori+Mincho:wght@400;600;700&family=Space+Grotesk:wght@400;500;600&display=swap");
+
+:root {
+  font-family: "Space Grotesk", sans-serif;
+  color-scheme: light;
+  --font-display: "Shippori Mincho", serif;
+  --font-body: "Space Grotesk", sans-serif;
+  --font-mono: "Chivo Mono", monospace;
+  --paper: #f7f2ea;
+  --ink: #262a36;
+  --vermillion: #c7472b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+}
+
+a {
+  color: inherit;
+}
+
+#root {
+  min-height: 100vh;
+}
