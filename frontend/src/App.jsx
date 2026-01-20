@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Canvas, useFrame } from "@react-three/fiber";
+import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
 import { Line } from "@react-three/drei";
 import { AnimatePresence, motion } from "framer-motion";
+import { TextureLoader } from "three";
 import "./App.css";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3000";
@@ -13,6 +14,9 @@ const PALETTE = {
   umber: "#6b4a3a",
   cobalt: "#2c5aa0",
 };
+
+const MAP_WIDTH = 14;
+const MAP_HEIGHT = 7;
 
 const FALLBACK_TIMELINE = [
   {
@@ -57,49 +61,10 @@ const FALLBACK_TIMELINE = [
   },
 ];
 
-function WorldMap() {
-  return (
-    <svg className="map-world" viewBox="0 0 1000 500" aria-hidden="true">
-      <path
-        d="M80 120l70-40 90 20 40 60-30 50-70 30-80-10-40-60z"
-        className="map-world__land"
-      />
-      <path
-        d="M280 260l60-40 80 30 20 70-40 50-90 10-40-60z"
-        className="map-world__land"
-      />
-      <path
-        d="M420 120l120-40 120 20 100 30-20 60-140 30-160-20-40-40z"
-        className="map-world__land"
-      />
-      <path
-        d="M560 230l80-20 60 30 10 60-60 50-80-20-20-60z"
-        className="map-world__land"
-      />
-      <path
-        d="M700 140l80-30 90 20 30 60-40 40-100 20-70-30-20-50z"
-        className="map-world__land"
-      />
-      <path
-        d="M820 250l50-20 50 20 10 50-40 40-60-10-20-50z"
-        className="map-world__land"
-      />
-      <path
-        d="M460 320l90-30 120 20 60 60-30 70-120 20-90-30-40-70z"
-        className="map-world__land"
-      />
-      <path
-        d="M130 320l50-20 60 20 20 50-40 50-60 10-40-30-10-50z"
-        className="map-world__land"
-      />
-    </svg>
-  );
-}
-
 function mapToPlane(lat, lng) {
   const x = (lng + 180) / 360;
   const y = (lat + 90) / 180;
-  return [(x - 0.5) * 9, (y - 0.5) * 5, 0];
+  return [(x - 0.5) * MAP_WIDTH, (y - 0.5) * MAP_HEIGHT, 0];
 }
 
 function Segment({ start, end, color, active }) {
@@ -149,7 +114,7 @@ function Traveler({ start, end, color, active }) {
   );
 }
 
-function Pin({ position, color, active, dimmed }) {
+function Pin({ position, color, active, dimmed, highlighted, onHover }) {
   const ref = useRef();
 
   useFrame(({ clock }) => {
@@ -161,19 +126,41 @@ function Pin({ position, color, active, dimmed }) {
 
   return (
     <group position={position}>
-      <mesh ref={ref}>
-        <sphereGeometry args={[0.09, 16, 16]} />
-        <meshBasicMaterial color={color} transparent opacity={dimmed ? 0.45 : 1} />
-      </mesh>
-      <mesh position={[0, -0.16, 0]}>
-        <coneGeometry args={[0.05, 0.16, 12]} />
-        <meshBasicMaterial color={color} transparent opacity={dimmed ? 0.45 : 0.9} />
+      <mesh
+        ref={ref}
+        onPointerOver={onHover}
+        onPointerOut={onHover}
+        scale={highlighted ? 1.25 : 1}
+      >
+        <circleGeometry args={[0.055, 24]} />
+        <meshBasicMaterial
+          color={color}
+          transparent
+          opacity={dimmed ? 0.35 : 1}
+        />
       </mesh>
     </group>
   );
 }
 
-function MapScene({ timeline, activeStep }) {
+function MapPlane() {
+  const texture = useLoader(TextureLoader, "/world-map.svg");
+  const { camera, size } = useThree();
+
+  useEffect(() => {
+    camera.zoom = size.height / MAP_HEIGHT;
+    camera.updateProjectionMatrix();
+  }, [camera, size]);
+
+  return (
+    <mesh position={[0, 0, -0.05]}>
+      <planeGeometry args={[MAP_WIDTH, MAP_HEIGHT]} />
+      <meshBasicMaterial map={texture} transparent opacity={0.85} />
+    </mesh>
+  );
+}
+
+function MapScene({ timeline, activeStep, hoveredStep, setHoveredStep }) {
   const points = useMemo(
     () => timeline.map((item) => mapToPlane(item.lat, item.lng)),
     [timeline]
@@ -182,6 +169,7 @@ function MapScene({ timeline, activeStep }) {
   return (
     <>
       <ambientLight intensity={0.85} />
+      <MapPlane />
       {points.map((point, index) => {
         if (index === 0) return null;
         const active = activeStep === index + 1;
@@ -216,7 +204,12 @@ function MapScene({ timeline, activeStep }) {
             position={point}
             color={color}
             active={activeStep === step}
-            dimmed={activeStep > step}
+            dimmed={activeStep > step && hoveredStep !== step}
+            highlighted={hoveredStep === step}
+            onHover={(event) => {
+              event.stopPropagation();
+              setHoveredStep((prev) => (prev === step ? null : step));
+            }}
           />
         );
       })}
@@ -230,6 +223,8 @@ function App() {
   const [status, setStatus] = useState("idle");
   const [error, setError] = useState("");
   const [activeStep, setActiveStep] = useState(0);
+  const [hoveredStep, setHoveredStep] = useState(null);
+  const mapScrollRef = useRef(null);
 
   const timeline = useMemo(() => {
     const items = data?.timeline?.length ? data.timeline : FALLBACK_TIMELINE;
@@ -253,6 +248,15 @@ function App() {
     }, 1800);
     return () => clearInterval(interval);
   }, [timeline]);
+
+  useEffect(() => {
+    const container = mapScrollRef.current;
+    if (!container) return;
+    const targetLon = 10;
+    const ratio = (targetLon + 180) / 360;
+    const scrollLeft = container.scrollWidth * ratio - container.clientWidth / 2;
+    container.scrollLeft = Math.max(0, scrollLeft);
+  }, []);
 
   const fetchEtymology = async (event) => {
     event.preventDefault();
@@ -326,14 +330,18 @@ function App() {
       <section className="panel right">
         <div className="map-frame">
           <div className="map-background" />
-          <WorldMap />
-          <Canvas
-            className="map-canvas"
-            orthographic
-            camera={{ position: [0, 0, 5], zoom: 120 }}
-          >
-            <MapScene timeline={timeline} activeStep={activeStep} />
-          </Canvas>
+          <div className="map-scroll" ref={mapScrollRef}>
+            <div className="map-scroll__inner">
+              <Canvas className="map-canvas" orthographic camera={{ position: [0, 0, 5] }}>
+                <MapScene
+                  timeline={timeline}
+                  activeStep={activeStep}
+                  hoveredStep={hoveredStep}
+                  setHoveredStep={setHoveredStep}
+                />
+              </Canvas>
+            </div>
+          </div>
           <div className="map-overlay">
             <AnimatePresence>
               {timeline.slice(0, activeStep).map((item) => (
@@ -344,15 +352,26 @@ function App() {
                     "--accent": PALETTE[item.color_key] || "#c7472b",
                     marginTop: `${item.clusterIndex * 10}px`,
                   }}
+                  onMouseEnter={() => setHoveredStep(item.step)}
+                  onMouseLeave={() => setHoveredStep(null)}
                   initial={{ opacity: 0, y: 20 }}
-                  animate={{ opacity: 1, y: 0 }}
+                  animate={{
+                    opacity: 1,
+                    y: 0,
+                    x: hoveredStep === item.step ? -10 : 0,
+                    y: hoveredStep === item.step ? -4 : 0,
+                    boxShadow:
+                      hoveredStep === item.step
+                        ? "0 18px 30px rgba(38, 42, 54, 0.2)"
+                        : "0 10px 22px rgba(38, 42, 54, 0.12)",
+                  }}
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.4 }}
                 >
                   <div className="time-card__step">Step {item.step}</div>
                   <div className="time-card__title">{item.language}</div>
                   <div className="time-card__detail">
-                    Forms: {(item.forms && item.forms.join(", ")) || data?.word || "unknown"}
+                    {(item.forms && item.forms[0]) || data?.word || "unknown"}
                   </div>
                   <div className="time-card__detail">{item.place}</div>
                   <div className="time-card__detail">{item.period}</div>

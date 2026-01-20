@@ -167,22 +167,8 @@
       transparent 5px
     );
   background-size: cover;
-  opacity: 0.9;
-}
-
-.map-world {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0.5;
-  z-index: 1;
-}
-
-.map-world__land {
-  fill: rgba(38, 42, 54, 0.12);
-  stroke: rgba(38, 42, 54, 0.3);
-  stroke-width: 1.2;
+  opacity: 0.95;
+  z-index: 0;
 }
 
 .map-background::after {
@@ -203,7 +189,23 @@
 .map-canvas {
   position: absolute !important;
   inset: 0;
-  z-index: 2;
+  z-index: 3;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.map-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  z-index: 3;
+}
+
+.map-scroll__inner {
+  position: relative;
+  height: 100%;
+  width: 140%;
 }
 
 .map-overlay {
@@ -216,7 +218,11 @@
   flex-direction: column;
   gap: 12px;
   z-index: 3;
-  pointer-events: none;
+  pointer-events: auto;
+  overflow-y: auto;
+  padding-right: 8px;
+  padding-left: 16px;
+  overflow-x: visible;
 }
 
 .time-card {
@@ -228,6 +234,7 @@
   display: grid;
   gap: 6px;
   font-size: 13px;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
 
 .time-card__step {

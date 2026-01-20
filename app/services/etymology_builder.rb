@@ -70,6 +70,12 @@ class EtymologyBuilder
       period: "-500-200",
       pronunciation: "reconstructed"
     },
+    "Proto-West Germanic" => {
+      place: "Rhine region",
+      coords: [50.0, 8.0],
+      period: "-200-400",
+      pronunciation: "reconstructed"
+    },
     "Proto-Indo-European" => {
       place: "Pontic-Caspian steppe",
       coords: [48.0, 45.0],
@@ -197,6 +203,7 @@ class EtymologyBuilder
     "Modern English" => "Modern English",
     "Middle English" => "Middle English",
     "Old English" => "Old English",
+    "Proto-West Germanic" => "Proto-West Germanic",
     "Old Norse" => "Old Norse",
     "Old French" => "Old French",
     "French" => "French",
@@ -239,6 +246,7 @@ class EtymologyBuilder
     "Ancient Greek" => "grc",
     "Greek" => "el",
     "Proto-Germanic" => "gem-pro",
+    "Proto-West Germanic" => "gmw-pro",
     "Proto-Indo-European" => "ine-pro",
     "Old High German" => "goh",
     "German" => "de",
@@ -261,6 +269,41 @@ class EtymologyBuilder
     "Dutch" => "nl"
   }.freeze
 
+  LANGUAGE_LABELS = {
+    "en" => "Modern English",
+    "enm" => "Middle English",
+    "ang" => "Old English",
+    "non" => "Old Norse",
+    "fro" => "Old French",
+    "fr" => "French",
+    "la" => "Latin",
+    "stq" => "Saterland Frisian",
+    "grc" => "Ancient Greek",
+    "el" => "Greek",
+    "gem-pro" => "Proto-Germanic",
+    "gmw-pro" => "Proto-West Germanic",
+    "ine-pro" => "Proto-Indo-European",
+    "sla-pro" => "Proto-Slavic",
+    "goh" => "Old High German",
+    "de" => "German",
+    "prg" => "Old Prussian",
+    "sga" => "Old Irish",
+    "ga" => "Irish",
+    "es" => "Spanish",
+    "pt" => "Portuguese",
+    "it" => "Italian",
+    "ru" => "Russian",
+    "nl" => "Dutch",
+    "no" => "Norwegian",
+    "sv" => "Swedish",
+    "fa" => "Persian",
+    "ar" => "Arabic",
+    "sa" => "Sanskrit",
+    "hi" => "Hindi",
+    "tr" => "Turkish",
+    "he" => "Hebrew"
+  }.freeze
+
   def initialize(client: WiktionaryClient.new)
     @client = client
   end
@@ -271,10 +314,11 @@ class EtymologyBuilder
 
     origin_text = extract_etymology_text(wikitext)
     cleaned_origin = normalize_wikitext(origin_text)
+    chain_text = filter_origin_for_chain(cleaned_origin)
     ipa = extract_pronunciation(wikitext)
-    terms_by_language = extract_terms_by_language(wikitext)
+    terms_by_language = extract_terms_by_language(chain_text)
 
-    languages = extract_languages(origin_text)
+    languages = extract_languages(chain_text)
     languages = ensure_modern_english(languages)
 
     timeline = build_timeline(languages, ipa, terms_by_language, cleaned_origin)
@@ -299,11 +343,16 @@ class EtymologyBuilder
   end
 
   def extract_etymology_text(wikitext)
-    match = wikitext.match(/^==Etymology(?: \d+)?==\s*(.*?)\n==[^=]/m)
+    return "" if wikitext.nil? || wikitext.empty?
+
+    english_section = wikitext.match(/^==English==\s*(.*?)(?=^==[^=]|\z)/m)
+    content = english_section ? english_section[1] : wikitext
+
+    match = content.match(/^===Etymology(?: \d+)?===\s*(.*?)(?=^===|^==|\z)/m)
     return match[1] if match
 
-    tail_match = wikitext.match(/^==Etymology(?: \d+)?==\s*(.*)\z/m)
-    return tail_match[1] if tail_match
+    fallback_match = wikitext.match(/^==Etymology(?: \d+)?==\s*(.*?)(?=^==[^=]|\z)/m)
+    return fallback_match[1] if fallback_match
 
     ""
   end
@@ -312,12 +361,100 @@ class EtymologyBuilder
     return "" if text.nil? || text.empty?
 
     normalized = text.dup
+    normalized.gsub!(/\{\{(?:m|l|link)\|([^}]+)\}\}/i) do
+      parts = Regexp.last_match(1).split("|")
+      lang_code = parts.shift
+      term = parts.shift.to_s.strip
+      gloss = parts.reverse.find { |part| !part.include?("=") && !part.strip.empty? }
+      language_label = language_name_for(lang_code)
+      text = language_label ? "#{language_label} #{term}" : term
+      gloss && !gloss.strip.empty? ? "#{text} (\"#{gloss.strip}\")" : text
+    end
+    normalized.gsub!(/\{\{(?:inh|der|bor|borrowed)\|([^}]+)\}\}/i) do
+      parts = Regexp.last_match(1).split("|")
+      source_code = parts[1]
+      term = parts[2].to_s.strip
+      gloss = parts.find { |part| part.start_with?("t=") }&.sub(/^t=/, "")&.strip
+      language_label = language_name_for(source_code)
+      text = language_label ? "#{language_label} #{term}" : term
+      gloss && !gloss.empty? ? "#{text} (\"#{gloss}\")" : text
+    end
+    normalized.gsub!(/\{\{(?:cog|cognate)\|([a-z-]+)\|([^|}]+)(?:\|[^}]*)?\}\}/i) do
+      language_label = language_name_for(Regexp.last_match(1))
+      term = Regexp.last_match(2).strip
+      next "" if term == "-"
+
+      language_label ? "#{language_label} #{term}" : term
+    end
+    normalized.gsub!(/\{\{(?:prefix|suffix|compound)\|[^|}]+\|([^|}]+)\|([^|}]+)(?:\|[^}]*)?\}\}/i) do
+      "#{Regexp.last_match(1)} + #{Regexp.last_match(2)}"
+    end
+    normalized.gsub!(/\{\{af\|([^}]+)\}\}/i) do
+      parts = Regexp.last_match(1).split("|")
+      cleaned = parts.reject { |part| part.include?("=") || part == "nocat=1" }
+      cleaned.shift if cleaned.first&.match?(/^[a-z-]+$/)
+
+      t1 = parts.find { |part| part.start_with?("t1=") }&.sub(/^t1=/, "")&.strip
+      t2 = parts.find { |part| part.start_with?("t2=") }&.sub(/^t2=/, "")&.strip
+      pos2 = parts.find { |part| part.start_with?("pos2=") }&.sub(/^pos2=/, "")&.strip
+
+      term1 = cleaned[0].to_s.strip
+      term2 = cleaned[1].to_s.strip
+
+      term1 = "#{term1} (\"#{t1}\")" if t1 && !t1.empty?
+      term2 = "#{term2} (#{pos2})" if pos2 && !pos2.empty?
+      term2 = "#{term2} (\"#{t2}\")" if t2 && !t2.empty?
+
+      [term1, term2].reject(&:empty?).join(" + ")
+    end
+    normalized.gsub!(/\{\{m-g\|([^}]+)\}\}/i) do
+      "\"#{Regexp.last_match(1).strip}\""
+    end
+    normalized.gsub!(/\{\{ss\|[^|}]+(?:\|type=([a-z]))?[^}]*\}\}/i) do
+      type = Regexp.last_match(1)
+      case type
+      when "p"
+        "pejorative semantic shift"
+      when "a"
+        "ameliorative semantic shift"
+      else
+        "semantic shift"
+      end
+    end
+    normalized.gsub!(/\{\{(?:gloss|sense)\|([^}]+)\}\}/i) do
+      "\"#{Regexp.last_match(1).strip}\""
+    end
+    normalized.gsub!(/\{\{(?:lb|label)\|[^|}]+\|([^}]+)\}\}/i) do
+      Regexp.last_match(1).split("|").map(&:strip).reject(&:empty?).join(", ")
+    end
     normalized.gsub!(/<ref[^>]*>.*?<\/ref>/m, " ")
     normalized.gsub!(/\{\{[^}]+\}\}/, " ")
     normalized.gsub!(/\[\[(?:[^\]|]*\|)?([^\]|]+)\]\]/, "\\1")
     normalized.gsub!(/'''+/, "")
     normalized.gsub!(/\s+/, " ")
-    normalized.strip
+    trimmed = normalized.strip
+    sentences = trimmed.split(/(?<=[.])\s+/)
+    main_sentences = sentences.reject { |sentence| sentence.strip.downcase.start_with?("cognate with") }
+
+    main = main_sentences.join(" ").strip
+
+    highlight_sentences = sentences.select do |sentence|
+      sentence.match?(/\b(sense|semantic shift|pejorative|meaning)\b/i)
+    end
+
+    highlight_sentences.each do |sentence|
+      next if sentence.strip.empty?
+      next if main.include?(sentence.strip)
+
+      main = "#{main} #{sentence.strip}".strip
+    end
+    if main.count("(") > main.count(")")
+      open_index = main.rindex("(")
+      main = main[0...open_index].to_s.strip
+    end
+
+    main.gsub!(/[,\s]+$/, "")
+    main
   end
 
   def extract_pronunciation(wikitext)
@@ -342,6 +479,15 @@ class EtymologyBuilder
       { canonical: canonical, index: index }
     end.compact
 
+    text.to_enum(:scan, /\{\{(?:m|l|link|inh|der|bor|borrowed|cog|cognate)\|([a-z-]+)\b/i).each do
+      code = Regexp.last_match(1).downcase
+      label = LANGUAGE_LABELS[code]
+      canonical = label && LANGUAGE_ALIASES[label]
+      next unless canonical
+
+      matches << { canonical: canonical, index: Regexp.last_match.begin(0) }
+    end
+
     matches.sort_by! { |entry| entry[:index] }
     ordered = []
     matches.each do |entry|
@@ -354,8 +500,7 @@ class EtymologyBuilder
   def ensure_modern_english(languages)
     return ["Modern English", "Old English", "Proto-Germanic", "Proto-Indo-European"] if languages.empty?
 
-    languages = languages.reject { |lang| lang == "Modern English" }
-    ["Modern English"] + languages
+    languages
   end
 
   def build_timeline(languages, ipa, terms_by_language, origin)
@@ -409,6 +554,13 @@ class EtymologyBuilder
       terms[lang_code.downcase] << cleaned unless terms[lang_code.downcase].include?(cleaned)
     end
 
+    wikitext.scan(/\{\{(?:inh|der|bor|borrowed|cog)\|[^|}]+\|([a-z-]+)\|([^}|]+)(?:\|[^}]*)?\}\}/i) do |lang_code, term|
+      cleaned = term.strip
+      next if cleaned.empty?
+
+      terms[lang_code.downcase] << cleaned unless terms[lang_code.downcase].include?(cleaned)
+    end
+
     terms
   end
 
@@ -419,7 +571,10 @@ class EtymologyBuilder
     notes = {}
 
     languages.each do |language|
-      sentence = sentences.find { |line| line.downcase.include?(language.downcase) }
+      sentence = sentences.find do |line|
+        line.match?(/\b(sense|semantic shift|pejorative|meaning|used)\b/i) &&
+          !line.match?(/\bfrom\b/i)
+      end
       notes[language] = sentence if sentence && !sentence.strip.empty?
     end
 
@@ -432,15 +587,35 @@ class EtymologyBuilder
     sentences = origin.split(/(?<=[.])\s+/)
     related = {}
 
-    languages.each do |language|
-      sentence = sentences.find do |line|
-        line.downcase.include?("related") && line.downcase.include?(language.downcase)
-      end
-      next unless sentence && !sentence.strip.empty?
+    sentences.each do |sentence|
+      next unless sentence.match?(/related to/i)
 
-      related[language] = sentence.strip
+      fragment = sentence[/related to\s+(.+?)(?:;|\.|, and|, but|$)/i, 1]
+      next unless fragment && !fragment.strip.empty?
+
+      languages.each do |language|
+        next unless fragment.downcase.include?(language.downcase)
+
+        related[language] = "Related to #{fragment.strip}"
+      end
     end
 
     related
+  end
+
+  def language_name_for(code)
+    return nil unless code
+
+    LANGUAGE_LABELS[code.downcase]
+  end
+
+  def filter_origin_for_chain(text)
+    return "" if text.nil? || text.empty?
+
+    filtered = text.dup
+    filtered.gsub!(/compare [^.;)]+/i, "")
+    filtered.gsub!(/related to [^.;)]+/i, "")
+    filtered.gsub!(/\s+/, " ")
+    filtered.strip
   end
 end
